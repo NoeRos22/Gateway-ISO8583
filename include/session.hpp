@@ -36,4 +36,6 @@ private:
     bool stopped_ = false;
 };
 void serve_client(tcp::socket::native_handle_type fd, tcp::endpoint destination);
+// RB-01 card expiration check: returns "" (continue), "30" or "54".
+std::string rb01_check(const ParsedMessage& request, int receipt_year);
 }

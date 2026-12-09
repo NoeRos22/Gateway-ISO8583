@@ -14,9 +14,14 @@ target_compile_definitions(gateway PRIVATE BOOST_ERROR_CODE_HEADER_ONLY)
 target_link_libraries(gateway PRIVATE iso8583_parser Threads::Threads)
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(test_parser tests/test_parser.cpp)
-  target_link_libraries(test_parser PRIVATE iso8583_parser)
-  add_test(NAME parser_complete COMMAND test_parser)
+  # RB-01 unit tests. The rule lives in session.cpp, so the test builds it
+  # with the same sources and libraries as the gateway (minus main.cpp).
+  add_executable(test_rb01 tests/test_rb01.cpp src/session.cpp src/logger.cpp)
+  target_include_directories(test_rb01 PRIVATE include)
+  target_compile_options(test_rb01 PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
+  target_compile_definitions(test_rb01 PRIVATE BOOST_ERROR_CODE_HEADER_ONLY)
+  target_link_libraries(test_rb01 PRIVATE iso8583_parser database Threads::Threads)
+  add_test(NAME rb01 COMMAND test_rb01)
 endif()
 
 # Day 4 infrastructure skeleton: intentionally incomplete.
