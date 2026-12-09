@@ -1,0 +1,14 @@
+# VS Code settings
+.vscode/
+
+# Build
+project/build/
+src/build/
+build/
+
+.venv/
+
+# Local databases
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
