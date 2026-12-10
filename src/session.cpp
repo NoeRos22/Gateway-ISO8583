@@ -254,19 +254,33 @@ std::string decision(const ParsedMessage& request, Database* db) {
     if(std::stoll(request.fields[4])>=1000000)return "61";
     if(!valid_luhn(request.fields[2]))return "14";
     if(!db)return "96";
+    const std::string merchant=right_trim(request.fields[42]);
     try {
         auto stmt=db->prepare("SELECT 1 FROM authorized_merchants WHERE merchant_ref=:merchant LIMIT 1");
-        stmt.bind(":merchant",std::string_view(right_trim(request.fields[42])));
-        return stmt.step() ? "" : "03";
+        stmt.bind(":merchant",std::string_view(merchant));
+        if(!stmt.step())return "03";
     } catch(const std::exception& error) {
         log(std::string("Merchant database error: ")+error.what());
+        return "96";
+    }
+    // Service-plan permission: transaction identifier = MTI + first 2 chars of DE3.
+    // Looked up on every request so database changes apply without a rebuild.
+    if(!request.present[3] || request.fields[3].size()<2)return "58";
+    const std::string transaction_type=request.mti+request.fields[3].substr(0,2);
+    try {
+        auto stmt=db->prepare("SELECT 1 FROM merchant_permissions "
+            "WHERE merchant_ref=:merchant AND transaction_type=:type LIMIT 1");
+        stmt.bind(":merchant",std::string_view(merchant));
+        stmt.bind(":type",std::string_view(transaction_type));
+        return stmt.step() ? "" : "58";
+    } catch(const std::exception& error) {
+        log(std::string("Permission database error: ")+error.what());
         return "96";
     }
 }
 ParsedMessage make_decline(const ParsedMessage& request, const std::string& code) {
     ParsedMessage response{};
-    response.mti=request.mti;
-    response.mti[2]='1'; // request -> response: 0100->0110, 0200->0210, 0101->0111
+    response.mti=request.mti=="0100" ? "0110" : "0210";
     for(int de : {11,13,37,41}) {
         if(request.present[de]) {
             response.present[de]=true;
@@ -277,43 +291,7 @@ ParsedMessage make_decline(const ParsedMessage& request, const std::string& code
     response.fields[39]=code;
     return response;
 }
-// ---- RB-01 helpers ----
-// Scope: authorization/financial requests (0100, 0101, 0200, 0201) that carry DE14.
-// Responses, advice, reversals and network management are not affected.
-bool rb01_applies(const ParsedMessage& request) {
-    const std::string& mti=request.mti;
-    const bool transaction_request=mti.size()==4 && mti[0]=='0' &&
-        (mti[1]=='1' || mti[1]=='2') && mti[2]=='0' && (mti[3]=='0' || mti[3]=='1');
-    return transaction_request && request.present[14];
-}
-// DE13 (MMDD) must be a real date in the given year.
-bool valid_mmdd(const std::string& mmdd, int year) {
-    if(mmdd.size()!=4 || !digits(mmdd))return false;
-    const int month=std::stoi(mmdd.substr(0,2)), day=std::stoi(mmdd.substr(2,2));
-    const bool leap=(year%4==0 && year%100!=0) || year%400==0;
-    const int days_in_month[]={31,leap?29:28,31,30,31,30,31,31,30,31,30,31};
-    return month>=1 && month<=12 && day>=1 && day<=days_in_month[month-1];
-}
-// DE14 (YYMM) must be four digits with a month from 01 to 12.
-bool valid_yymm(const std::string& yymm) {
-    if(yymm.size()!=4 || !digits(yymm))return false;
-    const int month=std::stoi(yymm.substr(2,2));
-    return month>=1 && month<=12;
-}
 } // namespace
-
-// RB-01: returns "" (not applicable or passed), "30" (format error) or "54" (expired).
-std::string rb01_check(const ParsedMessage& request, int receipt_year) {
-    if(!rb01_applies(request))return "";
-    const std::string& de13=request.fields[13];
-    const std::string& de14=request.fields[14];
-    if(!request.present[13] || !valid_mmdd(de13,receipt_year) || !valid_yymm(de14))return "30";
-    // Valid through the last day of the expiration month, so compare months.
-    const int transaction_month=receipt_year*12+std::stoi(de13.substr(0,2));
-    const int expiry_month=(2000+std::stoi(de14.substr(0,2)))*12+std::stoi(de14.substr(2,2));
-    return transaction_month>expiry_month ? "54" : "";
-}
-
 void Session::start() {
     static const Iso8583Parser parser{};
     const int idle_timeout=timeout_ms("ISO8583_IDLE_TIMEOUT_MS",300000);
@@ -330,13 +308,8 @@ void Session::start() {
                 log(std::string("Malformed ISO payload, session closed: ")+e.what());
                 break;
             }
-            // RB-01 runs before the existing rules, using the UTC year at receipt.
-            std::time_t now=std::time(nullptr);
-            std::tm utc{};
-            gmtime_r(&now,&utc);
-            std::string reason=rb01_check(request,utc.tm_year+1900);
             bool local=(request.mti=="0100" || request.mti=="0200");
-            if(reason.empty() && local) reason=decision(request,database_.get());
+            std::string reason=local ? decision(request,database_.get()) : "";
             if(!reason.empty()) {
                 const auto response=make_decline(request,reason);
                 std::string output=framed(parser.compose(response));
